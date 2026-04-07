@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>專業高爾夫大師 - H5 Edition</title>
+    <style>
+        :root { --primary-color: #2ecc71; --ui-bg: rgba(0, 0, 0, 0.7); }
+        body { 
+            margin: 0; padding: 0; background: #1a1a1a; 
+            display: flex; flex-direction: column; align-items: center; 
+            font-family: 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+            overflow: hidden; touch-action: none;
+        }
+
+        /* 手遊固定比例容器 (3:2) */
+        #game-container {
+            position: relative;
+            width: 100vw;
+            max-width: 600px;
+            aspect-ratio: 3 / 2;
+            background: var(--primary-color);
+            border-bottom: 5px solid #27ae60;
+            margin-top: 20px;
+        }
+
+        canvas { width: 100%; height: 100%; display: block; }
+
+        /* UI 介面 */
+        .ui-panel {
+            width: 100%; max-width: 600px; padding: 15px;
+            display: flex; justify-content: space-between; align-items: center;
+            box-sizing: border-box; color: white;
+        }
+
+        .club-selector { display: flex; gap: 10px; }
+        .club-btn {
+            padding: 8px 15px; background: #444; border: 2px solid #666;
+            color: white; border-radius: 5px; cursor: pointer; transition: 0.2s;
+        }
+        .club-btn.active { background: #f1c40f; border-color: #f39c12; color: #000; font-weight: bold; }
+
+        .stats { font-size: 1.1rem; text-shadow: 1px 1px 2px #000; }
+        
+        #message-overlay {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: var(--ui-bg); padding: 20px; border-radius: 10px;
+            text-align: center; display: none; z-index: 100;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="ui-panel">
+        <div class="stats">關卡: <span id="lv-num">1</span> / 5 | 桿數: <span id="stroke-num">0</span></div>
+    </div>
+
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="message-overlay">
+            <h2 id="msg-text">好球！</h2>
+            <button class="club-btn" onclick="nextLevel()" style="background:#2ecc71">下一洞</button>
+        </div>
+    </div>
+
+    <div class="ui-panel">
+        <div class="club-selector">
+            <button class="club-btn active" onclick="selectClub('putter', this)">推桿 (P)</button>
+            <button class="club-btn" onclick="selectClub('iron', this)">鐵桿 (I)</button>
+            <button class="club-btn" onclick="selectClub('driver', this)">木桿 (D)</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // 為了確保座標一致，我們將邏輯寬度固定為 600x400
+        const LOGICAL_WIDTH = 600;
+        const LOGICAL_HEIGHT = 400;
+
+        // 1. 關卡與球桿資料
+        const levels = [
+            { ball: {x: 80, y: 200}, hole: {x: 520, y: 200}, obs: [] },
+            { ball: {x: 80, y: 320}, hole: {x: 520, y: 80}, obs: [{x: 200, y: 0, w: 30, h: 250}] },
+            { ball: {x: 80, y: 200}, hole: {x: 520, y: 200}, obs: [{x: 280, y: 100, w: 40, h: 200}] },
+            { ball: {x: 50, y: 50},  hole: {x: 550, y: 350}, obs: [{x: 150, y: 0, w: 20, h: 300}, {x: 400, y: 100, w: 20, h: 300}] },
+            { ball: {x: 300, y: 350}, hole: {x: 300, y: 50}, obs: [{x: 100, y: 180, w: 400, h: 40}] }
+        ];
+
+        const clubs = {
+            putter: { power: 0.08, friction: 0.97, name: "推桿" },
+            iron:   { power: 0.18, friction: 0.96, name: "鐵桿" },
+            driver: { power: 0.32, friction: 0.94, name: "木桿" }
+        };
+
+        // 2. 遊戲狀態
+        let currentLevelIdx = 0;
+        let selectedClub = clubs.putter;
+        let strokes = 0;
+        let ball = { x: 0, y: 0, r: 8, vx: 0, vy: 0 };
+        let isDragging = false;
+        let mousePos = { x: 0, y: 0 };
+
+        // 3. 初始化與畫布縮放處理
+        function init() {
+            canvas.width = LOGICAL_WIDTH;
+            canvas.height = LOGICAL_HEIGHT;
+            loadLevel(0);
+            animate();
+        }
+
+        function loadLevel(idx) {
+            const lv = levels[idx];
+            ball.x = lv.ball.x;
+            ball.y = lv.ball.y;
+            ball.vx = 0; ball.vy = 0;
+            document.getElementById('lv-num').innerText = idx + 1;
+            document.getElementById('message-overlay').style.display = 'none';
+        }
+
+        // 4. 物理運算與繪圖
+        function animate() {
+            ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+            // 畫關卡障礙物
+            ctx.fillStyle = "#1b5e20";
+            levels[currentLevelIdx].obs.forEach(o => {
+                ctx.fillRect(o.x, o.y, o.w, o.h);
+                // 碰撞檢測
+                if (ball.x + ball.r > o.x && ball.x - ball.r < o.x + o.w &&
+                    ball.y + ball.r > o.y && ball.y - ball.r < o.y + o.h) {
+                    ball.vx *= -0.8; ball.vy *= -0.8;
+                }
+            });
+
+            // 畫球洞
+            ctx.fillStyle = "#000";
+            const hole = levels[currentLevelIdx].hole;
+            ctx.beginPath(); ctx.arc(hole.x, hole.y, 15, 0, Math.PI*2); ctx.fill();
+
+            // 畫球
+            ctx.fillStyle = "#fff";
+            ctx.shadowBlur = 5; ctx.shadowColor = "rgba(0,0,0,0.3)";
+            ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2); ctx.fill();
+            ctx.shadowBlur = 0;
+
+            // 物理更新
+            ball.x += ball.vx;
+            ball.y += ball.vy;
+            ball.vx *= selectedClub.friction;
+            ball.vy *= selectedClub.friction;
+
+            // 邊界反彈
+            if (ball.x < 10 || ball.x > 590) ball.vx *= -0.7;
+            if (ball.y < 10 || ball.y > 390) ball.vy *= -0.7;
+
+            // 畫力道指示線
+            if (isDragging && Math.abs(ball.vx) < 0.1) {
+                ctx.strokeStyle = "white";
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(ball.x, ball.y);
+                ctx.lineTo(ball.x - (mousePos.x - ball.x), ball.y - (mousePos.y - ball.y));
+                ctx.stroke();
+            }
+
+            // 進洞判斷
+            let dist = Math.hypot(ball.x - hole.x, ball.y - hole.y);
+            if (dist < 12 && Math.abs(ball.vx) < 1) {
+                ball.vx = 0; ball.vy = 0;
+                document.getElementById('message-overlay').style.display = 'block';
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        // 5. 事件處理 (滑鼠 + 觸控)
+        function handleDown(x, y) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = LOGICAL_WIDTH / rect.width;
+            const scaleY = LOGICAL_HEIGHT / rect.height;
+            const realX = (x - rect.left) * scaleX;
+            const realY = (y - rect.top) * scaleY;
+            
+            if (Math.hypot(realX - ball.x, realY - ball.y) < 30) {
+                isDragging = true;
+                mousePos = { x: realX, y: realY };
+            }
+        }
+
+        function handleMove(x, y) {
+            if (!isDragging) return;
+            const rect = canvas.getBoundingClientRect();
+            mousePos.x = (x - rect.left) * (LOGICAL_WIDTH / rect.width);
+            mousePos.y = (y - rect.top) * (LOGICAL_HEIGHT / rect.height);
+        }
+
+        function handleUp() {
+            if (!isDragging) return;
+            isDragging = false;
+            ball.vx = (ball.x - mousePos.x) * selectedClub.power;
+            ball.vy = (ball.y - mousePos.y) * selectedClub.power;
+            strokes++;
+            document.getElementById('stroke-num').innerText = strokes;
+        }
+
+        canvas.addEventListener('mousedown', e => handleDown(e.clientX, e.clientY));
+        window.addEventListener('mousemove', e => handleMove(e.clientX, e.clientY));
+        window.addEventListener('mouseup', handleUp);
+
+        canvas.addEventListener('touchstart', e => {
+            e.preventDefault();
+            handleDown(e.touches[0].clientX, e.touches[0].clientY);
+        }, {passive: false});
+        canvas.addEventListener('touchmove', e => {
+            handleMove(e.touches[0].clientX, e.touches[0].clientY);
+        }, {passive: false});
+        canvas.addEventListener('touchend', handleUp);
+
+        // 6. UI 控制功能
+        function selectClub(type, btn) {
+            selectedClub = clubs[type];
+            document.querySelectorAll('.club-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+        }
+
+        function nextLevel() {
+            currentLevelIdx++;
+            if (currentLevelIdx < levels.length) {
+                loadLevel(currentLevelIdx);
+            } else {
+                document.getElementById('msg-text').innerText = "恭喜全破！總桿數: " + strokes;
+                currentLevelIdx = 0;
+                strokes = 0;
+                document.getElementById('stroke-num').innerText = "0";
+                loadLevel(0);
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
